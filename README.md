@@ -37,16 +37,25 @@ Testing new images locally:
 ``` bash
 IMAGE=fedwikifarm:dev
 docker build --tag $IMAGE .
+scripts/smoke-test.sh $IMAGE
 docker run -p 3000:3000 -it --rm $IMAGE
 ```
 
 # Updating wiki and plugins
 
-Every Monday, `.github/workflows/update-wiki.yml` regenerates
-`package-lock.json` against the latest `wiki` release and refreshes
-`WIKI_VERSIONS.json`. If anything changed, it opens or updates a single
-pull request, `fix(deps): update wiki and plugins`. Run it on demand
-from the Actions tab.
+`.github/workflows/update-wiki.yml` checks for a new `wiki` release every
+day. On Mondays it also picks up new plugin and indirect package versions.
+Run it on demand from the Actions tab.
+
+When there is an update, the workflow regenerates `package-lock.json` and
+`WIKI_VERSIONS.json`, builds the image, and runs `scripts/smoke-test.sh`
+against it. It then opens the pull request `fix(deps): update wiki and
+plugins`.
+
+- If the test passes, the workflow merges the pull request, merges the
+  release pull request, and publishes the image. The release includes
+  anything else on `main` that is waiting for a release.
+- If the test fails, the pull request stays open and the workflow fails.
 
 To do the same by hand:
 

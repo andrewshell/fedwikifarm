@@ -2,46 +2,153 @@ name: Update wiki
 
 on:
   schedule:
+    # Mondays: wiki, plugins and indirect packages.
     - cron: "0 12 * * 1"
+    # Other days: only when a new wiki version is out.
+    - cron: "0 12 * * 0,2-6"
   workflow_dispatch:
 
+concurrency:
+  group: update-wiki
+
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   update:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
     steps:
+      # npm runs third-party code below, so keep the token out of .git/config.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*
 
+      - id: check
+        env:
+          WIKI_ONLY: ${{ github.event.schedule == '0 12 * * 0,2-6' }}
+        run: |
+          current=$(jq -r .dependencies.wiki package.json)
+          latest=$(npm view wiki@latest version)
+          echo "wiki: current $current, latest $latest"
+          if [ "$WIKI_ONLY" = true ] && [ "$current" = "$latest" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # Regenerating the lockfile from scratch picks up every plugin release
       # that wiki's caret ranges allow, not just a new wiki version.
-      - run: |
+      - id: regenerate
+        if: steps.check.outputs.run == 'true'
+        run: |
           rm package-lock.json
           npm install --save-exact wiki@latest
           npx wiki --version > WIKI_VERSIONS.json
-
-      - id: versions
-        run: |
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
           {
             echo 'diff<<EOF'
             git diff --unified=0 WIKI_VERSIONS.json | grep '^[-+] ' || echo 'No version changes in WIKI_VERSIONS.json.'
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 
-      - uses: peter-evans/create-pull-request@v8
+      # A failure here still opens the pull request, then fails the job below.
+      - id: test
+        if: steps.regenerate.outputs.changed == 'true'
+        continue-on-error: true
+        run: |
+          docker build --pull --tag fedwikifarm:test .
+          scripts/smoke-test.sh fedwikifarm:test
+
+      - if: steps.regenerate.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v8
         with:
           branch: deps/update-wiki
           commit-message: "fix(deps): update wiki and plugins"
           title: "fix(deps): update wiki and plugins"
           body: |
             Regenerated `package-lock.json` against the latest `wiki` release.
+            Image build and smoke test: **${{ steps.test.outcome }}**.
 
             ```diff
-            ${{ steps.versions.outputs.diff }}
+            ${{ steps.regenerate.outputs.diff }}
             ```
+
+      - if: steps.test.outcome == 'failure'
+        run: |
+          echo "::error::The updated image failed its test. The pull request is open for review."
+          exit 1
+
+      - id: merge
+        if: steps.test.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          pr=$(gh pr list --head deps/update-wiki --json number,headRefOid --jq '.[0] // empty')
+          gh pr merge "$(jq -r .number <<<"$pr")" --merge --match-head-commit "$(jq -r .headRefOid <<<"$pr")"
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+
+  # Merges made with GITHUB_TOKEN don't trigger the push event, so call the
+  # release workflow directly: once to open the release pull request, and
+  # again after merging it to tag the release and publish the image.
+  open-release:
+    needs: update
+    if: needs.update.outputs.merged == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+      packages: write
+    uses: ./.github/workflows/release.yml
+
+  merge-release:
+    needs: open-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          pr=$(gh pr list --head release-please--branches--main--components--fedwikifarm --json number,headRefOid --jq '.[0] // empty')
+          if [ -z "$pr" ]; then
+            echo "::error::No release pull request found."
+            exit 1
+          fi
+          gh pr merge "$(jq -r .number <<<"$pr")" --merge --match-head-commit "$(jq -r .headRefOid <<<"$pr")"
+
+  publish:
+    needs: merge-release
+    permissions:
+      contents: write
+      pull-requests: write
+      packages: write
+    uses: ./.github/workflows/release.yml
+
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RELEASE_CREATED: ${{ needs.publish.outputs.release_created }}
+          TAG: ${{ needs.publish.outputs.tag_name }}
+        run: |
+          if [ "$RELEASE_CREATED" != true ]; then
+            echo "::error::The release pull request was merged, but no release was created."
+            exit 1
+          fi
+          echo "Published $TAG"
