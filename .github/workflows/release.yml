@@ -4,6 +4,13 @@ on:
   push:
     branches:
       - main
+  # update-wiki.yml calls this after it merges a pull request.
+  workflow_call:
+    outputs:
+      release_created:
+        value: ${{ jobs.release-please.outputs.release_created }}
+      tag_name:
+        value: ${{ jobs.release-please.outputs.tag_name }}
 
 permissions:
   contents: write
