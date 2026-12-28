@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.2](https://github.com/andrewshell/fedwikifarm/compare/1.3.1...1.3.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **deps:** update wiki and plugins ([562adf3](https://github.com/andrewshell/fedwikifarm/commit/562adf3e9d95446b5ea1a51ee50979c8ca212a91))
+* **deps:** update wiki and plugins ([54983ef](https://github.com/andrewshell/fedwikifarm/commit/54983ef1c2d61fc6ee43a303b7876e55f0e60631))
+
 ## [1.3.1](https://github.com/andrewshell/fedwikifarm/compare/1.3.0...1.3.1) (2026-12-26)
 
 
